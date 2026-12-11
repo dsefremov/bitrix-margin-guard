@@ -1,0 +1,15 @@
+{
+  "name": "bitrix-margin-guard",
+  "version": "0.1.0",
+  "description": "Бизнес-робот Битрикс24: расчёт маржи сделки и согласование скидок ниже порога",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/margin.test.js",
+    "register": "node scripts/register.js"
+  }
+}
