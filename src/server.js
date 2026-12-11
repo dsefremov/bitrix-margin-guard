@@ -1,17 +1,35 @@
-// HTTP-сервер: обработчик бизнес-робота Битрикс24.
-// Битрикс24 шлёт POST (form-urlencoded) с auth[...] и properties[...] и ждёт ответа
-// через bizproc.event.send, поэтому отвечаем сразу и считаем асинхронно.
+// HTTP-сервер серверного локального приложения Битрикс24:
+//   POST /install              — первоначальная установка (ONAPPINSTALL с auth), см. src/install.js
+//   POST /robot/margin-check   — обработчик бизнес-робота (HANDLER)
+//   GET  /health
+// Битрикс24 шлёт form-urlencoded (auth[...], properties[...]) — разбираем и JSON тоже.
 import http from 'node:http';
-import { createClient } from './bitrix.js';
-import { checkDealMargin } from './robot.js';
+import { pathToFileURL } from 'node:url';
+import { loadDotEnv } from './env.js';
+import { createPortalClient } from './bitrix.js';
+import { handleInstall, ROBOT_PATH } from './install.js';
+import { handleRobotRequest } from './robot.js';
+import { createFileStore } from './store.js';
+import { DEFAULT_OAUTH_URL } from './oauth.js';
+
+export const INSTALL_PATH = '/install';
+const MAX_BODY = 1024 * 1024;
 
 export function loadConfig(env = process.env) {
   return {
     port: Number(env.PORT) || 3000,
-    thresholdPct: Number(env.MARGIN_THRESHOLD_PCT ?? 20),
+    thresholdPct: env.MARGIN_THRESHOLD_PCT ? Number(env.MARGIN_THRESHOLD_PCT) : 20,
     purchaseField: env.PURCHASE_PRICE_FIELD || 'UF_CRM_PURCHASE_PRICE',
     marginField: env.MARGIN_FIELD || 'UF_CRM_MARGIN_PCT',
     approverId: env.APPROVER_USER_ID || null,
+    // OAuth-приложение (из формы локального приложения). Только из окружения/.env.
+    clientId: env.BITRIX_CLIENT_ID || '',
+    clientSecret: env.BITRIX_CLIENT_SECRET || '',
+    oauthUrl: env.BITRIX_OAUTH_URL || DEFAULT_OAUTH_URL,
+    publicUrl: env.APP_PUBLIC_URL || '', // https-адрес туннеля/сервера без пути
+    allowedDomain: env.BITRIX_DOMAIN || '', // если задан — установка принимается только с этого портала
+    allowReinstall: env.ALLOW_REINSTALL === '1',
+    dataFile: env.DATA_FILE || 'data/portals.json',
   };
 }
 
@@ -33,74 +51,77 @@ export function parseNested(params) {
 
 async function readBody(req) {
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw Object.assign(new Error('body too large'), { status: 413 });
+    chunks.push(chunk);
+  }
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** Отправляет результат робота обратно в бизнес-процесс. */
-async function returnToBizproc(auth, eventToken, returnValues, logMessage) {
-  const api = createClient({
-    baseUrl: `https://${auth.domain}/rest`,
-    accessToken: auth.access_token,
-  });
-  await api.call('bizproc.event.send', {
-    EVENT_TOKEN: eventToken,
-    RETURN_VALUES: returnValues,
-    LOG_MESSAGE: logMessage,
-  });
+export function parseBody(raw, contentType = '') {
+  if (/json/i.test(contentType)) return JSON.parse(raw || '{}');
+  return parseNested(new URLSearchParams(raw));
 }
 
-export function createServer(config) {
-  return http.createServer(async (req, res) => {
-    if (req.method === 'GET' && req.url === '/health') {
-      res.writeHead(200, { 'Content-Type': 'text/plain' });
-      return res.end('ok');
+/**
+ * @param {object} config
+ * @param {{store?: object, fetchImpl?: Function, log?: object}} [deps]
+ */
+export function createServer(config, deps = {}) {
+  const store = deps.store ?? createFileStore(config.dataFile);
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const log = deps.log ?? console;
+  const apiFactory = (memberId) => createPortalClient({ store, memberId, config, fetchImpl });
+  const pending = new Set(); // фоновая работа роботов (нужна тестам и корректной остановке)
+
+  const server = http.createServer(async (req, res) => {
+    const path = (req.url || '').split('?')[0];
+    const send = (status, text = '') => {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(text);
+    };
+
+    if (req.method === 'GET' && path === '/health') return send(200, 'ok');
+    if (req.method !== 'POST' || (path !== ROBOT_PATH && path !== INSTALL_PATH)) return send(404);
+
+    let body;
+    try {
+      body = parseBody(await readBody(req), req.headers['content-type']);
+    } catch (err) {
+      return send(err.status || 400, 'bad request');
     }
-
-    if (req.method !== 'POST' || req.url !== '/robot/margin-check') {
-      res.writeHead(404);
-      return res.end();
-    }
-
-    const raw = await readBody(req);
-    const body = parseNested(new URLSearchParams(raw));
-    const auth = body.auth || {};
-    const eventToken = body.event_token;
-    const dealId = body.properties?.DEAL_ID;
-
-    // Отвечаем сразу, чтобы не упереться в таймаут Битрикс24.
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('accepted');
 
     try {
-      const result = await checkDealMargin({ auth, dealId, config });
-      await returnToBizproc(
-        auth,
-        eventToken,
-        {
-          MARGIN_PCT: result.marginPct ?? '',
-          NEED_APPROVAL: result.needApproval ? 'Y' : 'N',
-          REASON: result.reason,
-        },
-        `Маржа сделки ${dealId}: ${result.marginPct ?? 'н/д'}%. ${result.reason}`,
-      );
+      if (path === INSTALL_PATH) {
+        const r = await handleInstall(body, { store, config, fetchImpl, log });
+        return send(r.status, r.status === 200 ? '' : r.error); // при успехе тело пустое (требование Битрикс24)
+      }
+
+      const r = handleRobotRequest(body, { store, config, apiFactory, log });
+      if (r.work) {
+        pending.add(r.work);
+        r.work.finally(() => pending.delete(r.work));
+      }
+      return send(r.status, r.status === 200 ? 'accepted' : r.error);
     } catch (err) {
-      console.error('margin-check failed:', err);
-      // Сбой — требуем согласования, чтобы не пропустить сделку без проверки.
-      await returnToBizproc(
-        auth,
-        eventToken,
-        { MARGIN_PCT: '', NEED_APPROVAL: 'Y', REASON: `Ошибка проверки: ${err.message}` },
-        `Ошибка проверки маржи: ${err.message}`,
-      ).catch((e) => console.error('bizproc.event.send failed:', e));
+      log.error?.('unhandled error:', err.message);
+      return send(500, 'error');
     }
   });
+
+  server.idle = () => Promise.allSettled([...pending]);
+  return server;
 }
 
 // Запуск как точки входа.
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  loadDotEnv();
   const config = loadConfig();
   createServer(config).listen(config.port, () => {
     console.log(`bitrix-margin-guard listening on :${config.port}`);
+    if (!config.clientId || !config.clientSecret) console.warn('BITRIX_CLIENT_ID/BITRIX_CLIENT_SECRET не заданы: токены продлеваться не будут');
+    if (!config.publicUrl) console.warn('APP_PUBLIC_URL не задан: робот не сможет зарегистрироваться');
   });
 }

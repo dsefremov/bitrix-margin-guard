@@ -1,45 +1,30 @@
-// Одноразовая настройка портала: создаёт поле маржи в сделке и регистрирует робота.
-// Запуск: BITRIX_WEBHOOK_URL=https://<portal>/rest/<user>/<token>/ ROBOT_HANDLER_URL=https://<host>/robot/margin-check node scripts/register.js
-import { createClient } from '../src/bitrix.js';
+// Повторная настройка уже установленного портала (поле UF_CRM_MARGIN_PCT + робот margin_check).
+// Нужна, когда изменился APP_PUBLIC_URL (например, новый адрес cloudflared quick tunnel) —
+// обновляет HANDLER робота. Работает в контексте приложения (токены OAuth из data/portals.json):
+// через входящий вебхук bizproc.robot.add не работает.
+// Запуск: npm run register [-- <member_id>]
+import { loadDotEnv } from '../src/env.js';
+import { loadConfig } from '../src/server.js';
+import { createFileStore } from '../src/store.js';
+import { createPortalClient } from '../src/bitrix.js';
+import { setupPortal } from '../src/install.js';
 
-const webhook = process.env.BITRIX_WEBHOOK_URL;
-const handler = process.env.ROBOT_HANDLER_URL;
-if (!webhook || !handler) {
-  console.error('Нужны BITRIX_WEBHOOK_URL и ROBOT_HANDLER_URL');
+loadDotEnv();
+const config = loadConfig();
+const store = createFileStore(config.dataFile);
+
+const wanted = process.argv[2];
+const portals = store.list();
+let portal = wanted ? store.get(wanted) : portals.length === 1 ? portals[0] : null;
+if (!wanted && portals.length > 1) {
+  console.error(`Установлено несколько порталов, укажите member_id: ${portals.map((p) => p.member_id).join(', ')}`);
+  process.exit(1);
+}
+if (!portal) {
+  console.error('Портал не найден: сначала установите локальное приложение (см. README).');
   process.exit(1);
 }
 
-const api = createClient({ baseUrl: webhook });
-
-// 1. Поле «Маржа, %» в сделке (UF_CRM_MARGIN_PCT). Если уже есть — пропускаем.
-try {
-  await api.call('crm.deal.userfield.add', {
-    fields: {
-      FIELD_NAME: 'MARGIN_PCT',
-      USER_TYPE_ID: 'double',
-      ENTITY_ID: 'CRM_DEAL',
-      EDIT_FORM_LABEL: { ru: 'Маржа, %', en: 'Margin, %' },
-      LIST_COLUMN_LABEL: { ru: 'Маржа, %', en: 'Margin, %' },
-    },
-  });
-  console.log('Поле UF_CRM_MARGIN_PCT создано');
-} catch (err) {
-  console.log(`Поле не создано (возможно, уже есть): ${err.message}`);
-}
-
-// 2. Робот «Проверка маржи сделки».
-await api.call('bizproc.robot.add', {
-  CODE: 'margin_check',
-  HANDLER: handler,
-  AUTH_USER_ID: 1,
-  NAME: { ru: 'Проверка маржи сделки', en: 'Check deal margin' },
-  PROPERTIES: {
-    DEAL_ID: { Name: { ru: 'ID сделки' }, Type: 'string', Required: 'Y' },
-  },
-  RETURN_PROPERTIES: {
-    MARGIN_PCT: { Name: { ru: 'Маржа, %' }, Type: 'double' },
-    NEED_APPROVAL: { Name: { ru: 'Нужно согласование (Y/N)' }, Type: 'string' },
-    REASON: { Name: { ru: 'Причина' }, Type: 'string' },
-  },
-});
-console.log('Робот margin_check зарегистрирован');
+const api = createPortalClient({ store, memberId: portal.member_id, config });
+const result = await setupPortal(api, { publicUrl: config.publicUrl });
+console.log(`Портал ${portal.domain}: поле — ${result.field}, робот — ${result.robot}`);
