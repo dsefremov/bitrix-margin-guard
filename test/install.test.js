@@ -137,7 +137,7 @@ test('уже установленный портал не перезаписыв
   assert.equal(store.get(PORTAL.member_id).application_token, 'new-token');
 });
 
-test('client_endpoint из тела запроса игнорируется: вызовы идут только на домен портала', async () => {
+test('client_endpoint с чужого хоста отклоняется: вызовы идут только на домен портала', async () => {
   const store = newStore(false);
   const fetchImpl = createFetchMock(freshPortalRest());
   await handleInstall(installBody({ client_endpoint: 'https://evil.example.com/rest/' }), {

@@ -35,7 +35,7 @@ test('verifyApplicationToken: совпадение, несовпадение, п
 
 test('resolveOauthUrl: client_secret уходит только на доверенные хосты сервера авторизации', () => {
   assert.equal(resolveOauthUrl('https://oauth.bitrix24.tech/rest/'), 'https://oauth.bitrix24.tech/oauth/token/');
-  assert.equal(resolveOauthUrl('https://oauth.bitrix.info/rest/'), 'https://oauth.bitrix.info/oauth/token/');
+  assert.equal(resolveOauthUrl('https://oauth.bitrix.info/rest/'), 'https://oauth.bitrix.info/oauth/token/'); // прежний адрес, доверенный
   assert.equal(resolveOauthUrl('https://evil.example.com/rest/'), DEFAULT_OAUTH_URL);
   assert.equal(resolveOauthUrl('http://oauth.bitrix.info/rest/'), DEFAULT_OAUTH_URL);
   assert.equal(resolveOauthUrl(undefined), DEFAULT_OAUTH_URL);
@@ -93,7 +93,7 @@ test('refresh с недоверенным server_endpoint идёт на oauthUrl
     () => ({ access_token: 'AT-2', refresh_token: 'RT-2' }),
   );
   await createPortalClient({ store, memberId: PORTAL.member_id, config: CONFIG, fetchImpl }).call('crm.deal.get');
-  assert.equal(fetchImpl.calls.find((c) => c.kind === 'oauth').host, 'oauth.bitrix.info');
+  assert.equal(fetchImpl.calls.find((c) => c.kind === 'oauth').host, 'oauth.bitrix24.tech');
 });
 
 test('не-auth ошибки REST пробрасываются без refresh', async () => {

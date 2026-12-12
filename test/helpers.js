@@ -21,7 +21,8 @@ export const CONFIG = {
   approverId: '7',
   clientId: 'local.client.id',
   clientSecret: 'client-secret-value',
-  oauthUrl: 'https://oauth.bitrix.info/oauth/token/',
+  oauthUrl: 'https://oauth.bitrix24.tech/oauth/token/',
+  oauthUrlFromEnv: false,
   publicUrl: 'https://example-tunnel.trycloudflare.com',
   allowedDomain: '',
   allowReinstall: false,
@@ -76,7 +77,7 @@ export function createFetchMock(rest = {}, oauth) {
     const method = url.pathname.split('/').pop();
     const body = init.body ? JSON.parse(init.body) : {};
     const { auth, ...params } = body;
-    calls.push({ kind: 'rest', host: url.host, method, params, auth });
+    calls.push({ kind: 'rest', host: url.host, url: url.href, method, params, auth });
     const handler = rest[method];
     if (!handler) throw new Error(`unexpected REST call: ${url.host} ${method}`);
     const result = await handler({ method, params, auth });

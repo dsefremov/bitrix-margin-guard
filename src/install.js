@@ -3,6 +3,7 @@
 // Док: https://apidocs.bitrix24.ru/local-integrations/serverside-local-app-with-no-ui.html
 import { createPortalClient } from './bitrix.js';
 import { safeEqual } from './store.js';
+import { fallbackEndpoint, pickClientEndpoint } from './endpoint.js';
 
 export const ROBOT_CODE = 'margin_check';
 export const ROBOT_PATH = '/robot/margin-check';
@@ -106,10 +107,17 @@ export async function handleInstall(body, { store, config, fetchImpl = fetch, lo
     return { status: 403, error: 'already_installed' };
   }
 
+  // client_endpoint — из данных установки, если он относится к домену портала; иначе безопасный запасной адрес.
+  let clientEndpoint = pickClientEndpoint(auth.client_endpoint, domain);
+  if (!clientEndpoint) {
+    if (auth.client_endpoint) log.warn?.('install: client_endpoint не соответствует домену портала, используется https://<domain>/rest/');
+    clientEndpoint = fallbackEndpoint(domain);
+  }
+
   const expiresIn = Number(auth.expires_in) || 3600;
   store.save(memberId, {
     domain,
-    client_endpoint: `https://${domain}/rest/`, // не доверяем client_endpoint из тела: только домен портала
+    client_endpoint: clientEndpoint,
     server_endpoint: auth.server_endpoint || null,
     access_token: auth.access_token,
     refresh_token: auth.refresh_token,

@@ -10,22 +10,28 @@ import { createPortalClient } from './bitrix.js';
 import { handleInstall, ROBOT_PATH } from './install.js';
 import { handleRobotRequest } from './robot.js';
 import { createFileStore } from './store.js';
-import { DEFAULT_OAUTH_URL } from './oauth.js';
+import { DEFAULT_OAUTH_URL, normalizeOauthUrl } from './oauth.js';
 
 export const INSTALL_PATH = '/install';
+export const DEFAULT_THRESHOLD_PCT = 20;
+export const DEFAULT_APPROVER_USER_ID = '1'; // администратор портала
 const MAX_BODY = 1024 * 1024;
 
 export function loadConfig(env = process.env) {
+  const threshold = Number(String(env.MARGIN_THRESHOLD_PCT ?? '').trim());
+  const approver = String(env.APPROVER_USER_ID ?? '').trim();
+  const oauthFromEnv = normalizeOauthUrl(env.OAUTH_SERVER_URL);
   return {
     port: Number(env.PORT) || 3000,
-    thresholdPct: env.MARGIN_THRESHOLD_PCT ? Number(env.MARGIN_THRESHOLD_PCT) : 20,
+    thresholdPct: String(env.MARGIN_THRESHOLD_PCT ?? '').trim() !== '' && Number.isFinite(threshold) ? threshold : DEFAULT_THRESHOLD_PCT,
     purchaseField: env.PURCHASE_PRICE_FIELD || 'UF_CRM_PURCHASE_PRICE',
     marginField: env.MARGIN_FIELD || 'UF_CRM_MARGIN_PCT',
-    approverId: env.APPROVER_USER_ID || null,
+    approverId: /^\d+$/.test(approver) ? approver : DEFAULT_APPROVER_USER_ID,
     // OAuth-приложение (из формы локального приложения). Только из окружения/.env.
     clientId: env.BITRIX_CLIENT_ID || '',
     clientSecret: env.BITRIX_CLIENT_SECRET || '',
-    oauthUrl: env.BITRIX_OAUTH_URL || DEFAULT_OAUTH_URL,
+    oauthUrl: oauthFromEnv || DEFAULT_OAUTH_URL, // по умолчанию https://oauth.bitrix24.tech/oauth/token/
+    oauthUrlFromEnv: Boolean(oauthFromEnv), // задан явно — refresh идёт только туда
     publicUrl: env.APP_PUBLIC_URL || '', // https-адрес туннеля/сервера без пути
     allowedDomain: env.BITRIX_DOMAIN || '', // если задан — установка принимается только с этого портала
     allowReinstall: env.ALLOW_REINSTALL === '1',

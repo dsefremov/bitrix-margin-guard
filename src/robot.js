@@ -1,6 +1,7 @@
 // Логика бизнес-робота «Проверка маржи сделки».
 import { computeMargin, decideApproval } from './margin.js';
 import { verifyApplicationToken } from './store.js';
+import { pickClientEndpoint } from './endpoint.js';
 
 /**
  * @param {object} params
@@ -78,6 +79,10 @@ export function handleRobotRequest(body, { store, config, apiFactory, log = cons
     log.warn?.('robot request rejected: application_token не прошёл проверку');
     return { status: 403, error: 'invalid_application_token' };
   }
+
+  // client_endpoint из события обновляет сохранённый (портал мог сменить адрес); чужой хост игнорируется.
+  const endpoint = pickClientEndpoint(auth.client_endpoint, portal.domain);
+  if (endpoint && endpoint !== portal.client_endpoint) store.save(portal.member_id, { client_endpoint: endpoint });
 
   const eventToken = body.event_token;
   if (!eventToken || typeof eventToken !== 'string') return { status: 400, error: 'no_event_token' };
