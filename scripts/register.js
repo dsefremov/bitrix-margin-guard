@@ -1,4 +1,5 @@
-// Повторная настройка уже установленного портала (поле UF_CRM_MARGIN_PCT + робот margin_check).
+// Повторная настройка уже установленного портала (поле UF_CRM_MARGIN_PCT, свойство товара «Закупочная цена»,
+// робот margin_check, обработчик ONAPPUNINSTALL).
 // Нужна, когда изменился APP_PUBLIC_URL (например, новый адрес cloudflared quick tunnel) —
 // обновляет HANDLER робота. Работает в контексте приложения (токены OAuth из data/portals.json):
 // через входящий вебхук bizproc.robot.add не работает.
@@ -7,7 +8,7 @@ import { loadDotEnv } from '../src/env.js';
 import { loadConfig } from '../src/server.js';
 import { createFileStore } from '../src/store.js';
 import { createPortalClient } from '../src/bitrix.js';
-import { setupPortal } from '../src/install.js';
+import { configurePortal } from '../src/install.js';
 
 loadDotEnv();
 const config = loadConfig();
@@ -26,5 +27,7 @@ if (!portal) {
 }
 
 const api = createPortalClient({ store, memberId: portal.member_id, config });
-const result = await setupPortal(api, { publicUrl: config.publicUrl });
-console.log(`Портал ${portal.domain}: поле — ${result.field}, робот — ${result.robot}`);
+const result = await configurePortal({ api, store, memberId: portal.member_id, config });
+console.log(
+  `Портал ${portal.domain}: поле — ${result.field}, свойство товара — ${result.property?.status}, робот — ${result.robot}, ONAPPUNINSTALL — ${result.uninstallEvent}`,
+);

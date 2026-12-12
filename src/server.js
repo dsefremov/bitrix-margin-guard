@@ -1,13 +1,19 @@
-// HTTP-сервер серверного локального приложения Битрикс24:
+// HTTP-сервер приложения Битрикс24:
+//   GET|POST /app              — страница настроек (handler приложения, iframe портала), см. src/settings-page.js
+//   POST /app/save             — сохранение настроек (только администратор портала, user.admin)
+//   GET  /app/icon.png         — иконка приложения
 //   POST /install              — первоначальная установка (ONAPPINSTALL с auth), см. src/install.js
+//   POST /uninstall            — удаление (ONAPPUNINSTALL): данные портала стираются
 //   POST /robot/margin-check   — обработчик бизнес-робота (HANDLER)
 //   GET  /health
 // Битрикс24 шлёт form-urlencoded (auth[...], properties[...]) — разбираем и JSON тоже.
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadDotEnv } from './env.js';
 import { createPortalClient } from './bitrix.js';
-import { handleInstall, ROBOT_PATH } from './install.js';
+import { handleInstall, handleUninstall, ROBOT_PATH, UNINSTALL_PATH } from './install.js';
+import { APP_PATH, handleSettingsPage, handleSettingsSave } from './settings-page.js';
 import { handleRobotRequest } from './robot.js';
 import { createFileStore } from './store.js';
 import { DEFAULT_OAUTH_URL, normalizeOauthUrl } from './oauth.js';
@@ -71,6 +77,14 @@ export function parseBody(raw, contentType = '') {
   return parseNested(new URLSearchParams(raw));
 }
 
+const ICON = (() => {
+  try {
+    return readFileSync(new URL('../public/icon.png', import.meta.url));
+  } catch {
+    return null;
+  }
+})();
+
 /**
  * @param {object} config
  * @param {{store?: object, fetchImpl?: Function, log?: object}} [deps]
@@ -81,28 +95,57 @@ export function createServer(config, deps = {}) {
   const log = deps.log ?? console;
   const apiFactory = (memberId) => createPortalClient({ store, memberId, config, fetchImpl });
   const pending = new Set(); // фоновая работа роботов (нужна тестам и корректной остановке)
+  const ctx = { store, config, fetchImpl, apiFactory, log };
 
   const server = http.createServer(async (req, res) => {
-    const path = (req.url || '').split('?')[0];
-    const send = (status, text = '') => {
-      res.writeHead(status, { 'Content-Type': 'text/plain' });
+    const [path, query = ''] = (req.url || '').split('?');
+    const send = (status, text = '', type = 'text/plain; charset=utf-8', extra = {}) => {
+      res.writeHead(status, { 'Content-Type': type, ...extra });
       res.end(text);
     };
+    const sendHtml = (status, html) =>
+      send(status, html, 'text/html; charset=utf-8', {
+        'Cache-Control': 'no-store', // в странице токен пользователя (AUTH_ID)
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+      });
+    const sendJson = (status, obj) => send(status, JSON.stringify(obj), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
 
     if (req.method === 'GET' && path === '/health') return send(200, 'ok');
-    if (req.method !== 'POST' || (path !== ROBOT_PATH && path !== INSTALL_PATH)) return send(404);
+    if (req.method === 'GET' && path === `${APP_PATH}/icon.png`) {
+      return ICON ? send(200, ICON, 'image/png', { 'Cache-Control': 'public, max-age=86400' }) : send(404);
+    }
 
-    let body;
+    const isPage = path === APP_PATH || path === `${APP_PATH}/`;
+    if (isPage && req.method !== 'GET' && req.method !== 'POST') return send(405);
+    const known = isPage || [`${APP_PATH}/save`, INSTALL_PATH, UNINSTALL_PATH, ROBOT_PATH].includes(path);
+    if (!known || (!isPage && req.method !== 'POST')) return send(404);
+
+    let body = {};
     try {
-      body = parseBody(await readBody(req), req.headers['content-type']);
+      if (req.method === 'POST') body = parseBody(await readBody(req), req.headers['content-type']);
     } catch (err) {
-      return send(err.status || 400, 'bad request');
+      return isPage ? sendHtml(err.status || 400, 'bad request') : send(err.status || 400, 'bad request');
     }
 
     try {
+      if (isPage) {
+        // Битрикс24 открывает handler POST-запросом (AUTH_ID, DOMAIN, member_id...); GET — параметры в query.
+        const params = { ...parseNested(new URLSearchParams(query)), ...body };
+        const r = await handleSettingsPage(params, ctx);
+        return sendHtml(r.status, r.html);
+      }
+      if (path === `${APP_PATH}/save`) {
+        const r = await handleSettingsSave(body, ctx);
+        return sendJson(r.status, r.body);
+      }
       if (path === INSTALL_PATH) {
         const r = await handleInstall(body, { store, config, fetchImpl, log });
         return send(r.status, r.status === 200 ? '' : r.error); // при успехе тело пустое (требование Битрикс24)
+      }
+      if (path === UNINSTALL_PATH) {
+        const r = handleUninstall(body, { store, log });
+        return send(r.status, r.status === 200 ? '' : r.error);
       }
 
       const r = handleRobotRequest(body, { store, config, apiFactory, log });

@@ -36,6 +36,14 @@ export function createFileStore(file) {
       const d = String(domain || '').toLowerCase();
       return Object.values(load()).find((p) => p.domain.toLowerCase() === d) ?? null;
     },
+    /** Удаляет запись портала (ONAPPUNINSTALL). */
+    remove(memberId) {
+      const data = load();
+      const had = Object.hasOwn(data, memberId);
+      delete data[memberId];
+      if (had) persist();
+      return had;
+    },
     /** Объединяет поля с существующей записью и сохраняет. */
     save(memberId, fields) {
       const data = load();
@@ -57,6 +65,11 @@ export function createMemoryStore(initial = {}) {
     save(id, fields) {
       data[id] = { ...(data[id] || {}), ...fields, member_id: id };
       return data[id];
+    },
+    remove(id) {
+      const had = Object.hasOwn(data, id);
+      delete data[id];
+      return had;
     },
   };
 }

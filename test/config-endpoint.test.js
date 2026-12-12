@@ -7,7 +7,7 @@ import { createPortalClient } from '../src/bitrix.js';
 import { pickClientEndpoint, fallbackEndpoint } from '../src/endpoint.js';
 import { normalizeOauthUrl, resolveOauthUrl, DEFAULT_OAUTH_URL } from '../src/oauth.js';
 import { loadConfig, DEFAULT_THRESHOLD_PCT, DEFAULT_APPROVER_USER_ID } from '../src/server.js';
-import { CONFIG, PORTAL, installBody, newStore, createFetchMock, silentLog } from './helpers.js';
+import { CONFIG, PORTAL, installBody, newStore, createFetchMock, silentLog, catalogProducts } from './helpers.js';
 
 const expired = (auth) => (auth === 'AT-1' ? { __error: 'expired_token', __status: 401 } : { ID: '1' });
 
@@ -110,7 +110,7 @@ test('робот: auth.client_endpoint из события обновляет с
   const store = newStore();
   const fetchImpl = createFetchMock({
     'crm.deal.productrows.get': () => [{ PRODUCT_ID: '1', PRICE: 1000, QUANTITY: 1 }],
-    'crm.product.list': () => [{ ID: '1', UF_CRM_PURCHASE_PRICE: '700' }],
+    'catalog.product.list': () => catalogProducts({ 1: '700' }),
     'crm.deal.update': () => true,
     'bizproc.event.send': () => true,
   });
@@ -181,7 +181,7 @@ test('робот с настройками по умолчанию: маржа �
   const store = newStore();
   const fetchImpl = createFetchMock({
     'crm.deal.productrows.get': () => [{ PRODUCT_ID: '1', PRICE: 1000, QUANTITY: 1 }],
-    'crm.product.list': () => [{ ID: '1', UF_CRM_PURCHASE_PRICE: '850' }], // маржа 15%
+    'catalog.product.list': () => catalogProducts({ 1: '850' }), // маржа 15%
     'crm.deal.update': () => true,
     'tasks.task.add': () => ({ task: { id: 1 } }),
     'bizproc.event.send': () => true,

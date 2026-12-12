@@ -11,7 +11,13 @@ export const PORTAL = {
   expires_at: Date.now() + 3600_000,
   scope: 'crm,bizproc,task',
   application_token: 'app-token-secret',
+  purchase_property: { id: 101, iblock_id: 25, code: 'UF_CRM_PURCHASE_PRICE', name: 'Закупочная цена', created_by_app: true },
 };
+
+/** Ответ catalog.product.list: закупочные цены в свойстве property101 (как в документации: {value, valueId}). */
+export const catalogProducts = (prices) => ({
+  products: Object.entries(prices).map(([id, value]) => ({ id: Number(id), iblockId: 25, property101: { value, valueId: Number(id) } })),
+});
 
 export const CONFIG = {
   port: 0,

@@ -1,18 +1,25 @@
-// Установка серверного локального приложения Битрикс24 (событие ONAPPINSTALL)
-// и настройка портала: поле сделки UF_CRM_MARGIN_PCT + робот margin_check.
+// Установка серверного локального приложения / приложения Маркета Битрикс24 (ONAPPINSTALL),
+// настройка портала (поле сделки, свойство товара «Закупочная цена», робот, обработчик ONAPPUNINSTALL)
+// и удаление (ONAPPUNINSTALL).
 // Док: https://apidocs.bitrix24.ru/local-integrations/serverside-local-app-with-no-ui.html
 import { createPortalClient } from './bitrix.js';
-import { safeEqual } from './store.js';
+import { safeEqual, verifyApplicationToken } from './store.js';
 import { fallbackEndpoint, pickClientEndpoint } from './endpoint.js';
+import { ensurePurchaseProperty } from './catalog.js';
 
 export const ROBOT_CODE = 'margin_check';
 export const ROBOT_PATH = '/robot/margin-check';
+export const UNINSTALL_PATH = '/uninstall';
+export const UNINSTALL_EVENT = 'ONAPPUNINSTALL';
 export const MARGIN_FIELD_CODE = 'MARGIN_PCT'; // Битрикс24 сам добавит префикс -> UF_CRM_MARGIN_PCT
 
 const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i;
 const MEMBER_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** Определение робота (общее для bizproc.robot.add и bizproc.robot.update). */
+/**
+ * Определение робота (общее для bizproc.robot.add и bizproc.robot.update).
+ * Параметров нет: ID сделки берётся из контекста документа (document_id).
+ */
 export function robotDefinition({ handlerUrl, authUserId }) {
   return {
     HANDLER: handlerUrl,
@@ -20,9 +27,6 @@ export function robotDefinition({ handlerUrl, authUserId }) {
     USE_SUBSCRIPTION: 'Y', // робот ждёт ответа приложения (bizproc.event.send)
     NAME: { ru: 'Проверка маржи сделки', en: 'Check deal margin' },
     FILTER: { INCLUDE: [['crm', 'CCrmDocumentDeal']] },
-    PROPERTIES: {
-      DEAL_ID: { Name: { ru: 'ID сделки', en: 'Deal ID' }, Type: 'string', Required: 'Y' },
-    },
     RETURN_PROPERTIES: {
       MARGIN_PCT: { Name: { ru: 'Маржа, %', en: 'Margin, %' }, Type: 'double' },
       NEED_APPROVAL: { Name: { ru: 'Нужно согласование (Y/N)', en: 'Approval needed (Y/N)' }, Type: 'string' },
@@ -31,16 +35,42 @@ export function robotDefinition({ handlerUrl, authUserId }) {
   };
 }
 
+/** Кто устанавливает приложение: user.current с токеном установки (обычно администратор портала). */
+async function currentUserId(api) {
+  try {
+    const me = await api.call('user.current');
+    return Number(me?.ID) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Обработчик ONAPPUNINSTALL: event.get → event.bind (без дублей; при смене адреса — перерегистрация). */
+async function bindUninstall(api, handler) {
+  const list = await api.call('event.get');
+  const same = (Array.isArray(list) ? list : []).filter((e) => String(e.event || '').toUpperCase() === UNINSTALL_EVENT);
+  if (same.some((e) => e.handler === handler)) return 'exists';
+  for (const e of same) {
+    await api.call('event.unbind', { event: UNINSTALL_EVENT, handler: e.handler });
+  }
+  await api.call('event.bind', { event: UNINSTALL_EVENT, handler });
+  return same.length > 0 ? 'updated' : 'created';
+}
+
 /**
  * Идемпотентная настройка портала. Вызывать в контексте приложения (с токенами OAuth):
- * bizproc.robot.* через вебхук не работают (ACCESS_DENIED: Application context required).
+ * bizproc.robot.* и event.bind через вебхук не работают.
  * @param {{call: Function}} api
- * @param {{publicUrl: string}} opts
+ * @param {{publicUrl: string, purchaseCode?: string}} opts
+ * @returns {Promise<{field: string, robot: string, installerId?: number, property: object, uninstallEvent: string}>}
  */
-export async function setupPortal(api, { publicUrl }) {
+export async function setupPortal(api, { publicUrl, purchaseCode = 'UF_CRM_PURCHASE_PRICE' }) {
   if (!publicUrl) throw new Error('APP_PUBLIC_URL не задан: нечего указать в HANDLER робота');
   const handlerUrl = new URL(ROBOT_PATH, publicUrl).toString();
-  const result = { field: null, robot: null };
+  const uninstallUrl = new URL(UNINSTALL_PATH, publicUrl).toString();
+  const result = { field: null, robot: null, installerId: undefined, property: null, uninstallEvent: null };
+
+  result.installerId = await currentUserId(api);
 
   // 1. Поле сделки «Маржа, %».
   const fieldName = `UF_CRM_${MARGIN_FIELD_CODE}`;
@@ -60,15 +90,15 @@ export async function setupPortal(api, { publicUrl }) {
     result.field = 'created';
   }
 
-  // 2. Робот. AUTH_USER_ID — тот, кто установил приложение (метод profile доступен с базовыми правами).
-  let authUserId;
+  // 2. Свойство товара «Закупочная цена» (catalog.productProperty.*). Сбой не ломает установку.
   try {
-    const me = await api.call('profile');
-    authUserId = Number(me?.ID) || undefined;
-  } catch {
-    authUserId = undefined;
+    result.property = await ensurePurchaseProperty(api, purchaseCode);
+  } catch (err) {
+    result.property = { status: 'error', error: err.message };
   }
-  const def = robotDefinition({ handlerUrl, authUserId });
+
+  // 3. Робот.
+  const def = robotDefinition({ handlerUrl, authUserId: result.installerId });
   const robots = await api.call('bizproc.robot.list');
   if (Array.isArray(robots) && robots.includes(ROBOT_CODE)) {
     await api.call('bizproc.robot.update', { CODE: ROBOT_CODE, FIELDS: def });
@@ -77,7 +107,32 @@ export async function setupPortal(api, { publicUrl }) {
     await api.call('bizproc.robot.add', { CODE: ROBOT_CODE, ...def });
     result.robot = 'created';
   }
+
+  // 4. ONAPPUNINSTALL → POST APP_PUBLIC_URL/uninstall.
+  try {
+    result.uninstallEvent = await bindUninstall(api, uninstallUrl);
+  } catch (err) {
+    result.uninstallEvent = `error: ${err.message}`;
+  }
   return result;
+}
+
+/**
+ * Настройка портала и сохранение её итогов в записи портала: кто установил (ответственный по умолчанию)
+ * и свойство «Закупочная цена». Используется установкой и npm run register.
+ */
+export async function configurePortal({ api, store, memberId, config }) {
+  const prev = store.get(memberId);
+  const setup = await setupPortal(api, { publicUrl: config.publicUrl, purchaseCode: config.purchaseField });
+  const fields = {};
+  if (setup.installerId) fields.installer_user_id = String(setup.installerId);
+  if (setup.property?.property) {
+    const p = setup.property.property;
+    const createdBefore = prev?.purchase_property?.id === p.id && prev.purchase_property.created_by_app;
+    fields.purchase_property = { ...p, created_by_app: setup.property.status === 'created' || Boolean(createdBefore) };
+  }
+  if (Object.keys(fields).length > 0) store.save(memberId, fields);
+  return setup;
 }
 
 /**
@@ -124,6 +179,8 @@ export async function handleInstall(body, { store, config, fetchImpl = fetch, lo
     expires_at: Date.now() + expiresIn * 1000,
     scope: auth.scope || '',
     application_token: auth.application_token,
+    // запасной вариант ответственного, если user.current не сработает
+    ...(auth.user_id && !prev?.installer_user_id && /^\d+$/.test(String(auth.user_id)) ? { installer_user_id: String(auth.user_id) } : {}),
     installed_at: prev?.installed_at || new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
@@ -131,11 +188,29 @@ export async function handleInstall(body, { store, config, fetchImpl = fetch, lo
   // Ответ Битрикс24 — пустой 200; сбой настройки не должен ломать установку (повтор: npm run register).
   try {
     const api = createPortalClient({ store, memberId, config, fetchImpl });
-    const setup = await setupPortal(api, { publicUrl: config.publicUrl });
-    log.log?.(`install ok: ${domain}, field ${setup.field}, robot ${setup.robot}`);
+    const setup = await configurePortal({ api, store, memberId, config });
+    log.log?.(
+      `install ok: ${domain}, field ${setup.field}, property ${setup.property?.status}, robot ${setup.robot}, uninstall ${setup.uninstallEvent}`,
+    );
     return { status: 200, setup };
   } catch (err) {
     log.error?.(`install: токены сохранены, но настройка портала не выполнена: ${err.message}`);
     return { status: 200, setupError: err.message };
   }
+}
+
+/**
+ * ONAPPUNINSTALL: проверка application_token и удаление всех данных портала (токены, настройки).
+ * @returns {{status: number, error?: string}}
+ */
+export function handleUninstall(body, { store, log = console }) {
+  if (String(body?.event || '').toUpperCase() !== UNINSTALL_EVENT) return { status: 400, error: 'unsupported_event' };
+  const portal = verifyApplicationToken(store, body.auth);
+  if (!portal) {
+    log.warn?.('uninstall rejected: application_token не прошёл проверку');
+    return { status: 403, error: 'invalid_application_token' };
+  }
+  store.remove(portal.member_id);
+  log.log?.(`uninstall: данные портала ${portal.domain} удалены`);
+  return { status: 200 };
 }

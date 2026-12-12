@@ -7,9 +7,15 @@ import { createPortalClient } from '../src/bitrix.js';
 import { CONFIG, PORTAL, installBody, newStore, createFetchMock, silentLog } from './helpers.js';
 
 const freshPortalRest = (over = {}) => ({
+  'user.current': () => ({ ID: '5', ADMIN: true }),
   'crm.deal.userfield.list': () => [],
   'crm.deal.userfield.add': () => 42,
-  profile: () => ({ ID: '5', ADMIN: true }),
+  'catalog.catalog.list': () => ({ catalogs: [{ id: 25, iblockId: 25, iblockTypeId: 'CRM_PRODUCT_CATALOG', productIblockId: null }] }),
+  'catalog.productProperty.list': () => ({ productProperties: [] }),
+  'catalog.productProperty.add': ({ params }) => ({ productProperty: { id: 101, iblockId: params.fields.iblockId, code: params.fields.code, name: params.fields.name } }),
+  'event.get': () => [],
+  'event.bind': () => true,
+  'event.unbind': () => ({ count: 1 }),
   'bizproc.robot.list': () => [],
   'bizproc.robot.add': () => true,
   'bizproc.robot.update': () => true,
@@ -22,7 +28,10 @@ test('установка: сохраняет токены по member_id, соз
   const r = await handleInstall(installBody(), { store, config: CONFIG, fetchImpl, log: silentLog });
 
   assert.equal(r.status, 200);
-  assert.deepEqual(r.setup, { field: 'created', robot: 'created' });
+  assert.equal(r.setup.field, 'created');
+  assert.equal(r.setup.robot, 'created');
+  assert.equal(r.setup.property.status, 'created');
+  assert.equal(r.setup.uninstallEvent, 'created');
 
   const saved = store.get(PORTAL.member_id);
   assert.equal(saved.access_token, 'AT-install');
@@ -58,7 +67,8 @@ test('повторная настройка идемпотентна: поле �
   const api = createPortalClient({ store, memberId: PORTAL.member_id, config: CONFIG, fetchImpl });
   const r = await setupPortal(api, { publicUrl: 'https://new-tunnel.trycloudflare.com' });
 
-  assert.deepEqual(r, { field: 'exists', robot: 'updated' });
+  assert.equal(r.field, 'exists');
+  assert.equal(r.robot, 'updated');
   assert.equal(fetchImpl.rest('crm.deal.userfield.add').length, 0);
   assert.equal(fetchImpl.rest('bizproc.robot.add').length, 0);
   const upd = fetchImpl.rest('bizproc.robot.update')[0];

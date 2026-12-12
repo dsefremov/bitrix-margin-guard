@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { handleRobotRequest } from '../src/robot.js';
 import { createPortalClient } from '../src/bitrix.js';
 import { createServer } from '../src/server.js';
-import { CONFIG, PORTAL, newStore, createFetchMock, silentLog } from './helpers.js';
+import { CONFIG, PORTAL, newStore, createFetchMock, silentLog, catalogProducts } from './helpers.js';
 
 const robotBody = (over = {}, authOver = {}) => ({
   workflow_id: 'wf1',
@@ -25,7 +25,7 @@ const robotBody = (over = {}, authOver = {}) => ({
 // сделка 17: 2 шт × 1000 ₽ при закупке 700 → маржа 30% (порог 20%)
 const dealRest = (over = {}) => ({
   'crm.deal.productrows.get': () => [{ PRODUCT_ID: '1', PRICE: 1000, QUANTITY: 2 }],
-  'crm.product.list': () => [{ ID: '1', UF_CRM_PURCHASE_PRICE: '700' }],
+  'catalog.product.list': () => catalogProducts({ 1: '700' }),
   'crm.deal.update': () => true,
   'tasks.task.add': () => ({ task: { id: 1 } }),
   'bizproc.event.send': () => true,
@@ -65,7 +65,7 @@ test('робот: верный application_token → маржа считаетс
 test('робот: маржа ниже порога → NEED_APPROVAL=Y и задача руководителю', async () => {
   const { res, fetchImpl } = run(
     robotBody(),
-    dealRest({ 'crm.product.list': () => [{ ID: '1', UF_CRM_PURCHASE_PRICE: '900' }] }), // маржа 10%
+    dealRest({ 'catalog.product.list': () => catalogProducts({ 1: '900' }) }), // маржа 10%
   );
   await res.work;
   const send = fetchImpl.rest('bizproc.event.send')[0];
