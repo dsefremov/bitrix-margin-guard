@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test test/margin.test.js",
+    "test": "node --test test/*.test.js",
     "register": "node scripts/register.js"
   }
 }
